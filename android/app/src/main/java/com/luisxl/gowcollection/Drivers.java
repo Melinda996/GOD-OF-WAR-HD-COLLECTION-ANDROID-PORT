@@ -27,7 +27,7 @@ import java.util.zip.ZipInputStream;
 // O driver Vulkan da tela pelos critérios do DroidDeck (gpu/TurnipDriver.java, AutoDriverTrial.kt, DriverBundle.kt e o
 // ensureAuto do DriverMenus.kt, GPL-3.0). Pacotes AdrenoTools (meta.json + .so) em files/drivers/<id>/ (pasta interna:
 // o dlopen recusa .so do armazenamento comum); estado em files/drivers/.estado.json, que a GameActivity lê no outro
-// processo antes de carregar o vitart. O libvulkan.so do APK (runtime/vkshim) abre o escolhido pela libadrenotools.
+// processo antes de carregar o vitart. O libvkshim.so do APK (runtime/vkshim) abre o escolhido pela libadrenotools.
 //
 // Automático: no Adreno, o par recomendado pelas regras (o DD-Turnip mais novo antes) e, sem ele, o Turnip embutido do
 // modelo; no Xclipse, o RADV-Xclipse (o upstream no 950/960), senão o driver do aparelho; PowerVR e Mali, sempre o do

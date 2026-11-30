@@ -1187,11 +1187,21 @@ static VkFormat g_rp_fmt = VK_FORMAT_UNDEFINED;
 static std::vector<VkImageView> g_rp_views;
 static std::vector<VkFramebuffer> g_rp_fbs;
 static Image g_rp_img;
+// Composição: o quadro do jogo também entra na g_rp_img por um desenho, e não por vkCmdBlitImage. No driver da
+// Samsung para o Xclipse (A55/A56/A57) o blit devolve preto mesmo numa imagem comum: o jogo desenha, mas nada
+// chega à tela. Render pass próprio no formato da g_rp_img, com o clear fazendo as barras pretas.
+// VITART_COMPOR_BLIT=1 volta ao blit.
+static VkRenderPass g_cp_pass = VK_NULL_HANDLE;
+static VkPipeline g_cp_pipe = VK_NULL_HANDLE;
+static VkFramebuffer g_cp_fb = VK_NULL_HANDLE;
+static VkDescriptorSet g_cp_set = VK_NULL_HANDLE;
+static VkSampler g_cp_sampler = VK_NULL_HANDLE;
 
 static void rp_soltar_imagens() {
     for (VkFramebuffer f : g_rp_fbs) vkDestroyFramebuffer(g_dev, f, nullptr);
     for (VkImageView v : g_rp_views) vkDestroyImageView(g_dev, v, nullptr);
     g_rp_fbs.clear(), g_rp_views.clear();
+    if (g_cp_fb) vkDestroyFramebuffer(g_dev, g_cp_fb, nullptr), g_cp_fb = VK_NULL_HANDLE;
     destroy(g_rp_img);
 }
 
@@ -1202,6 +1212,8 @@ static VkShaderModule rp_modulo(const uint32_t *code, size_t words) {
     vkCreateShaderModule(g_dev, &ci, nullptr, &m);
     return m;
 }
+
+static VkPipeline rp_criar_pipe(VkRenderPass pass);
 
 // render pass e pipeline no formato da swapchain (refeitos só se o formato mudar)
 static bool rp_pipeline(VkFormat fmt) {
@@ -1240,21 +1252,66 @@ static bool rp_pipeline(VkFormat fmt) {
         VkPushConstantRange pcr{VK_SHADER_STAGE_VERTEX_BIT, 0, 4}; // rotação
         pli.pushConstantRangeCount = 1, pli.pPushConstantRanges = &pcr;
         VKC(vkCreatePipelineLayout(g_dev, &pli, nullptr, &g_rp_layout));
-        VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1};
+        VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2};
         VkDescriptorPoolCreateInfo pci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-        pci.maxSets = 1, pci.poolSizeCount = 1, pci.pPoolSizes = &ps;
+        pci.maxSets = 2, pci.poolSizeCount = 1, pci.pPoolSizes = &ps;
         VKC(vkCreateDescriptorPool(g_dev, &pci, nullptr, &g_rp_pool));
         VkDescriptorSetAllocateInfo dai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
         dai.descriptorPool = g_rp_pool, dai.descriptorSetCount = 1, dai.pSetLayouts = &g_rp_dsl;
         VKC(vkAllocateDescriptorSets(g_dev, &dai, &g_rp_set));
+        VKC(vkAllocateDescriptorSets(g_dev, &dai, &g_cp_set));
         VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
         si.magFilter = si.minFilter = VK_FILTER_NEAREST; // mesmo tamanho da tela: pixel a pixel
         si.addressModeU = si.addressModeV = si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
         si.maxLod = 0.f;
         VKC(vkCreateSampler(g_dev, &si, nullptr, &g_rp_sampler));
+        si.magFilter = si.minFilter = VK_FILTER_LINEAR; // a composição amplia o quadro do jogo
+        VKC(vkCreateSampler(g_dev, &si, nullptr, &g_cp_sampler));
     }
+    g_rp_pipe = rp_criar_pipe(g_rp_pass);
+    return g_rp_pipe != VK_NULL_HANDLE;
+}
+
+// o render pass da composição (na g_rp_img, formato fixo): limpa de preto e termina pronto para as cópias do FPS
+// e do aviso de troféu
+static bool cp_pipeline() {
+    if (g_cp_pipe) return true;
+    VkAttachmentDescription at{};
+    at.format = kColor;
+    at.samples = VK_SAMPLE_COUNT_1_BIT;
+    at.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    at.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    at.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE, at.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    at.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    at.finalLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    VkAttachmentReference ref{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
+    VkSubpassDescription sp{};
+    sp.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+    sp.colorAttachmentCount = 1, sp.pColorAttachments = &ref;
+    VkSubpassDependency dep[2]{};
+    // o desenho anterior que leu a g_rp_img (a apresentação do quadro passado) termina antes de escrever nela
+    dep[0].srcSubpass = VK_SUBPASS_EXTERNAL, dep[0].dstSubpass = 0;
+    dep[0].srcStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT;
+    dep[0].dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    dep[0].srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT, dep[0].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    // as cópias do FPS e do aviso vêm depois, por cima
+    dep[1].srcSubpass = 0, dep[1].dstSubpass = VK_SUBPASS_EXTERNAL;
+    dep[1].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    dep[1].dstStageMask = VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+    dep[1].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    dep[1].dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_SHADER_READ_BIT;
+    VkRenderPassCreateInfo rci{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
+    rci.attachmentCount = 1, rci.pAttachments = &at, rci.subpassCount = 1, rci.pSubpasses = &sp;
+    rci.dependencyCount = 2, rci.pDependencies = dep;
+    if (vkCreateRenderPass(g_dev, &rci, nullptr, &g_cp_pass) != VK_SUCCESS) return false;
+    g_cp_pipe = rp_criar_pipe(g_cp_pass);
+    return g_cp_pipe != VK_NULL_HANDLE;
+}
+
+// o pipeline do desenho de tela cheia (present.vert/frag) num render pass
+static VkPipeline rp_criar_pipe(VkRenderPass pass) {
     VkShaderModule vs = rp_modulo(kPresentVert, sizeof kPresentVert / 4), fs = rp_modulo(kPresentFrag, sizeof kPresentFrag / 4);
-    if (!vs || !fs) return false;
+    if (!vs || !fs) return VK_NULL_HANDLE;
     VkPipelineShaderStageCreateInfo st[2]{};
     st[0].sType = st[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     st[0].stage = VK_SHADER_STAGE_VERTEX_BIT, st[0].module = vs, st[0].pName = "main";
@@ -1278,11 +1335,12 @@ static bool rp_pipeline(VkFormat fmt) {
     VkGraphicsPipelineCreateInfo gp{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
     gp.stageCount = 2, gp.pStages = st, gp.pVertexInputState = &vi, gp.pInputAssemblyState = &ia;
     gp.pViewportState = &vp, gp.pRasterizationState = &rs, gp.pMultisampleState = &ms, gp.pColorBlendState = &cbs;
-    gp.pDynamicState = &ds, gp.layout = g_rp_layout, gp.renderPass = g_rp_pass;
-    const VkResult r = vkCreateGraphicsPipelines(g_dev, VK_NULL_HANDLE, 1, &gp, nullptr, &g_rp_pipe);
+    gp.pDynamicState = &ds, gp.layout = g_rp_layout, gp.renderPass = pass;
+    VkPipeline p = VK_NULL_HANDLE;
+    const VkResult r = vkCreateGraphicsPipelines(g_dev, VK_NULL_HANDLE, 1, &gp, nullptr, &p);
     vkDestroyShaderModule(g_dev, vs, nullptr), vkDestroyShaderModule(g_dev, fs, nullptr);
-    if (r != VK_SUCCESS) return fail("vkCreateGraphicsPipelines(present)", r);
-    return true;
+    if (r != VK_SUCCESS) { fail("vkCreateGraphicsPipelines(present)", r); return VK_NULL_HANDLE; }
+    return p;
 }
 
 // vistas, framebuffers e a imagem de montagem para a swapchain atual; false = segue pelo blit direto
@@ -1305,15 +1363,24 @@ static bool rp_montar() {
         g_rp_fbs.push_back(fb);
     }
     if (!make_image(g_rp_img, g_swap_extent.width, g_swap_extent.height, kColor,
-                    VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT))
+                    VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+                        VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT))
         return g_rp_on = false;
+    static const bool so_blit = getenv("VITART_COMPOR_BLIT") && *getenv("VITART_COMPOR_BLIT") == '1';
+    if (!so_blit && cp_pipeline()) {
+        VkFramebufferCreateInfo fi{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
+        fi.renderPass = g_cp_pass, fi.attachmentCount = 1, fi.pAttachments = &g_rp_img.view;
+        fi.width = g_swap_extent.width, fi.height = g_swap_extent.height, fi.layers = 1;
+        if (vkCreateFramebuffer(g_dev, &fi, nullptr, &g_cp_fb) != VK_SUCCESS) g_cp_fb = VK_NULL_HANDLE;
+    }
     VkDescriptorImageInfo ii{g_rp_sampler, g_rp_img.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
     w.dstSet = g_rp_set, w.dstBinding = 0, w.descriptorCount = 1, w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     w.pImageInfo = &ii;
     vkUpdateDescriptorSets(g_dev, 1, &w, 0, nullptr);
     static bool avisou = false;
-    if (!avisou) avisou = true, vt::logf("vitart: apresentação por render pass (imagem da tela sem cópias de transferência)");
+    if (!avisou)
+        avisou = true, vt::logf("vitart: apresentação por render pass, quadro do jogo por %s", g_cp_fb ? "desenho" : "blit");
     return true;
 }
 
@@ -1671,7 +1738,8 @@ bool present(uint32_t addr) {
         bool ok = true;
         if (g_vid_img.w != g_vid_w || g_vid_img.h != g_vid_h) {
             destroy(g_vid_img);
-            ok = make_image(g_vid_img, g_vid_w, g_vid_h, kColor, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+            ok = make_image(g_vid_img, g_vid_w, g_vid_h, kColor,
+                            VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
         }
         if (ok && g_vid_buf.size < bytes) {
             destroy(g_vid_buf);
@@ -1701,23 +1769,52 @@ bool present(uint32_t addr) {
     Image &alvo = dst;
     dst.fmt = VK_FORMAT_B8G8R8A8_UNORM;
 #endif
-    barrier(src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-    barrier(alvo, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     // Proporção do jogo preservada: a imagem ocupa o maior retângulo centrado; o resto fica preto.
-    const VkClearColorValue black{};
-    const VkImageSubresourceRange all{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-    vkCmdClearColorImage(g_pcmd, alvo.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &all);
     const double sw = g_swap_extent.width, sh = g_swap_extent.height, sa = (double)src.w / src.h;
     int32_t dw = (int32_t)sw, dh = (int32_t)(sw / sa + 0.5);
     if (dh > (int32_t)sh) dh = (int32_t)sh, dw = (int32_t)(sh * sa + 0.5);
     const int32_t dx = ((int32_t)sw - dw) / 2, dy = ((int32_t)sh - dh) / 2;
-    VkImageBlit b{};
-    b.srcSubresource = b.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    b.srcOffsets[1] = {(int32_t)src.w, (int32_t)src.h, 1};
-    b.dstOffsets[0] = {dx, dy, 0};
-    b.dstOffsets[1] = {dx + dw, dy + dh, 1};
-    vkCmdBlitImage(g_pcmd, src.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, alvo.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b,
-                   VK_FILTER_LINEAR);
+#ifdef __ANDROID__
+    if (rp && g_cp_fb) { // por desenho (o blit dá preto no Xclipse); as barras saem no clear
+        barrier(src, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        VkDescriptorImageInfo ii{g_cp_sampler, src.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+        w.dstSet = g_cp_set, w.dstBinding = 0, w.descriptorCount = 1, w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        w.pImageInfo = &ii;
+        vkUpdateDescriptorSets(g_dev, 1, &w, 0, nullptr); // a apresentação anterior já terminou (g_pfence)
+        VkClearValue cv{};
+        VkRenderPassBeginInfo rb{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
+        rb.renderPass = g_cp_pass, rb.framebuffer = g_cp_fb;
+        rb.renderArea = {{0, 0}, g_swap_extent};
+        rb.clearValueCount = 1, rb.pClearValues = &cv;
+        vkCmdBeginRenderPass(g_pcmd, &rb, VK_SUBPASS_CONTENTS_INLINE);
+        vkCmdBindPipeline(g_pcmd, VK_PIPELINE_BIND_POINT_GRAPHICS, g_cp_pipe);
+        const int32_t sem_rot = 0;
+        vkCmdPushConstants(g_pcmd, g_rp_layout, VK_SHADER_STAGE_VERTEX_BIT, 0, 4, &sem_rot);
+        VkViewport vp{(float)dx, (float)dy, (float)dw, (float)dh, 0.f, 1.f};
+        VkRect2D sc{{dx, dy}, {(uint32_t)dw, (uint32_t)dh}};
+        vkCmdSetViewport(g_pcmd, 0, 1, &vp);
+        vkCmdSetScissor(g_pcmd, 0, 1, &sc);
+        vkCmdBindDescriptorSets(g_pcmd, VK_PIPELINE_BIND_POINT_GRAPHICS, g_rp_layout, 0, 1, &g_cp_set, 0, nullptr);
+        vkCmdDraw(g_pcmd, 3, 1, 0, 0);
+        vkCmdEndRenderPass(g_pcmd);
+        g_rp_img.layout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL; // finalLayout do render pass
+    } else
+#endif
+    {
+        barrier(src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        barrier(alvo, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        const VkClearColorValue black{};
+        const VkImageSubresourceRange all{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        vkCmdClearColorImage(g_pcmd, alvo.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &all);
+        VkImageBlit b{};
+        b.srcSubresource = b.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        b.srcOffsets[1] = {(int32_t)src.w, (int32_t)src.h, 1};
+        b.dstOffsets[0] = {dx, dy, 0};
+        b.dstOffsets[1] = {dx + dw, dy + dh, 1};
+        vkCmdBlitImage(g_pcmd, src.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, alvo.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1,
+                       &b, VK_FILTER_LINEAR);
+    }
     const int32_t margin = (int32_t)(g_swap_extent.height / 60);
     overlay_fps(alvo.img, dx + margin, dy + margin);
     overlay_banner(alvo.img, dx, dy, dw, dh);

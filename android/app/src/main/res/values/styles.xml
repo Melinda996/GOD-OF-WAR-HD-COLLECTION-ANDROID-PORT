@@ -8,6 +8,12 @@
         <item name="android:navigationBarColor">@android:color/black</item>
         <item name="android:statusBarColor">@android:color/black</item>
     </style>
+    <!-- O jogo: janela translúcida para a SurfaceView do Vulkan aparecer. No Android 17 (e One UI 9) a janela opaca
+         de fundo preto passou a cobrir o furo da SurfaceView e a tela ficava preta com o jogo rodando. -->
+    <style name="Tema.Jogo">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+    </style>
     <style name="Tema.Invisivel">
         <item name="android:windowIsTranslucent">true</item>
         <item name="android:windowBackground">@android:color/transparent</item>

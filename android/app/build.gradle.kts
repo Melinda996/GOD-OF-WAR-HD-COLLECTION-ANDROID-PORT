@@ -14,8 +14,8 @@ android {
         applicationId = "com.luisxl.gowcollection"
         minSdk = 28 // AAudio e Vulkan 1.1 de verdade
         targetSdk = 35
-        versionCode = 4
-        versionName = "0.1.3"
+        versionCode = 5
+        versionName = "0.1.4"
         ndk { abiFilters += listOf("arm64-v8a") }
     }
     sourceSets["main"].jniLibs.directories.add("src/main/jniLibs")
@@ -35,8 +35,9 @@ android {
     }
 }
 
-// copia as .so prontas para o lugar que o empacotador lê
-val copyNative by tasks.registering(Copy::class) {
+// copia as .so prontas para o lugar que o empacotador lê (Sync: uma .so que saiu do build, como o antigo
+// libvulkan.so do shim, sai também do APK)
+val copyNative by tasks.registering(Sync::class) {
     from(nativeLibs) { include("*.so") }
     into("src/main/jniLibs/arm64-v8a")
 }

@@ -89,7 +89,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     protected void onCreate(Bundle b) {
         super.onCreate(b);
         ativa = this;
-        // driver Vulkan: o libvulkan.so do APK (runtime/vkshim) lê isto no próprio carregamento, que é o do vitart
+        // driver Vulkan: o libvkshim.so do APK (runtime/vkshim) lê isto no próprio carregamento, que é o do vitart
         // (critérios do DroidDeck: Drivers.paraJogo; a abertura conta para o teste de um driver novo)
         try {
             Drivers.Driver d = Drivers.paraJogo(this);
