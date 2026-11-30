@@ -238,8 +238,18 @@ final class Drivers {
                     dir = new File(bruto, p);
                     if (sugestao == null || sugestao.isEmpty()) sugestao = m.optString("package", "pacote");
                 }
+                else if (!new File(dir, "meta.json").isFile()) {
+                    File m = acharMeta(bruto, 0);
+                    if (m != null) dir = m.getParentFile();
+                }
                 File[] fs = dir.listFiles();
                 if (fs != null) for (File f : fs) if (f.isFile()) Files.copy(f.toPath(), new File(tmp, f.getName()).toPath());
+                if (!new File(tmp, "meta.json").isFile()) {
+                    File so = acharSo(bruto);
+                    if (so == null) throw new IllegalArgumentException(Tr.t("o pacote não tem meta.json nem uma biblioteca .so ARM64"));
+                    if (!new File(tmp, so.getName()).isFile()) Files.copy(so.toPath(), new File(tmp, so.getName()).toPath());
+                    escreverMeta(tmp, sugestao, so.getName());
+                }
             } finally {
                 apagar(bruto);
             }
@@ -249,6 +259,72 @@ final class Drivers {
         } finally {
             if (!manter) apagar(tmp);
         }
+    }
+
+    // Uma biblioteca .so solta (libvulkan_freedreno.so, vulkan.panfrost.so...): vira um pacote AdrenoTools
+    static String instalarSo(Context c, InputStream so, String sugestao) throws Exception {
+        File tmp = palco(c);
+        boolean manter = false;
+        try {
+            String n = sugestao == null ? "" : new File(sugestao).getName().replaceAll("[^A-Za-z0-9._-]+", "_");
+            if (!n.toLowerCase(Locale.US).endsWith(".so")) n = "libvulkan_importado.so";
+            File alvo = new File(tmp, n);
+            try (FileOutputStream o = new FileOutputStream(alvo)) {
+                byte[] buf = new byte[1 << 16];
+                long total = 0;
+                for (int k; (k = so.read(buf)) > 0; ) {
+                    total += k;
+                    if (total > (512L << 20)) throw new Exception(Tr.t("pacote grande demais"));
+                    o.write(buf, 0, k);
+                }
+            }
+            escreverMeta(tmp, n, n);
+            String id = adotar(c, tmp, n);
+            manter = true;
+            return id;
+        } finally {
+            if (!manter) apagar(tmp);
+        }
+    }
+
+    private static File acharMeta(File d, int nivel) {
+        if (nivel > 3) return null;
+        File m = new File(d, "meta.json");
+        if (m.isFile()) return m;
+        File[] fs = d.listFiles();
+        if (fs != null) for (File f : fs) if (f.isDirectory()) { File r = acharMeta(f, nivel + 1); if (r != null) return r; }
+        return null;
+    }
+
+    // a .so ARM64 do pacote: a que tem "vulkan" no nome antes; uma de Linux (glibc) fica de fora
+    private static File acharSo(File d) {
+        List<File> todas = new ArrayList<>();
+        juntarSo(d, todas, 0);
+        File melhor = null;
+        for (File f : todas) {
+            if (!elfAarch64(f) || contemAscii(f, "libc.so.6")) continue;
+            if (melhor == null || (f.getName().toLowerCase(Locale.US).contains("vulkan") && !melhor.getName().toLowerCase(Locale.US).contains("vulkan")))
+                melhor = f;
+        }
+        return melhor;
+    }
+
+    private static void juntarSo(File d, List<File> out, int nivel) {
+        File[] fs = d.listFiles();
+        if (fs == null || nivel > 4) return;
+        for (File f : fs) {
+            if (f.isDirectory()) juntarSo(f, out, nivel + 1);
+            else if (f.getName().toLowerCase(Locale.US).endsWith(".so")) out.add(f);
+        }
+    }
+
+    private static void escreverMeta(File dir, String nome, String lib) throws Exception {
+        String n = nome == null || nome.isEmpty() ? lib : new File(nome).getName();
+        n = n.replaceAll("(?i)\\.(zip|so)$", "");
+        JSONObject m = new JSONObject();
+        m.put("schemaVersion", 1).put("name", n).put("description", Tr.t("Importado")).put("author", "")
+                .put("packageVersion", "1").put("vendor", "").put("driverVersion", "").put("minApi", 28).put("libraryName", lib);
+        DriverCatalog.escrever(new File(dir, "meta.json"), m.toString());
     }
 
     // keepDirs: um pacote de par tem pastas (android/ linux/); o AdrenoTools é plano
@@ -388,9 +464,12 @@ final class Drivers {
         if (t == null || t.optInt("starts") < INICIOS_ANTES_DE_REVERTER) return null;
         Log.w(TAG, t.optString("release") + " não chegou a uma sessão pronta em " + t.optInt("starts") + " aberturas; volta o anterior");
         if (e.optString("android").equals(t.optString("display"))) por(e, "android", t.optString("previous"));
-        Set<String> r = conjunto(e, "ruins");
-        r.add(t.optString("release"));
-        por(e, "ruins", r);
+        if (t.optString("previous").isEmpty()) por(e, "modo", MODO_AUTO); // antes era o automático: volta a ele
+        if (!t.optString("release").startsWith("manual:")) {
+            Set<String> r = conjunto(e, "ruins");
+            r.add(t.optString("release"));
+            por(e, "ruins", r);
+        }
         e.remove("teste");
         gravar(c, e);
         Set<String> manter = new HashSet<>();
@@ -419,8 +498,8 @@ final class Drivers {
 
     // Roda numa thread: decide e, se preciso, baixa e instala. O texto vai para a tela de drivers.
     static void automatico(Context c, boolean forcar, Aviso av) {
-        if (!MODO_AUTO.equals(modo(c))) return;
         GpuInfo g = GpuInfo.detectar(c);
+        if (!MODO_AUTO.equals(modo(c))) { listaEmDia(c, g, forcar); return; } // à mão: só a lista em dia
         if (g.familia == GpuInfo.Familia.POWERVR && !g.xclipse() && !GpuInfo.xclipseHal()) {
             definirAndroid(c, AUTO);
             av.status(Tr.t("PowerVR: a tela usa o driver do aparelho"));
@@ -428,12 +507,14 @@ final class Drivers {
         }
         if (g.familia.mali()) {
             if (!AUTO.equals(android(c))) definirAndroid(c, AUTO);
-            av.status(g.nome + Tr.t(": a tela usa o driver do aparelho (o PanVK do lado Android trava o gralloc do Mali)"));
+            av.status(g.nome + Tr.t(": driver do aparelho; o PanVK fica na lista para testar"));
+            listaEmDia(c, g, forcar);
             return;
         }
         if (adrenoBaixa(g)) {
             if (!AUTO.equals(android(c))) definirAndroid(c, AUTO);
-            av.status(g.nome + Tr.t(": a tela usa o driver do aparelho (o Turnip não vai bem nesta GPU)"));
+            av.status(g.nome + Tr.t(": driver do aparelho; o Turnip fica na lista para testar"));
+            listaEmDia(c, g, forcar);
             return;
         }
         String revertido = reverterSeDevido(c);
@@ -487,6 +568,16 @@ final class Drivers {
         instalarPar(c, par, true, av);
     }
 
+    // só a consulta ao GitHub, sem trocar o driver: para a lista do painel ter o que escolher
+    private static void listaEmDia(Context c, GpuInfo g, boolean forcar) {
+        if (!forcar && !DriverCatalog.velha(c, g.familia.adreno())) return;
+        try {
+            DriverCatalog.atualizar(c, g.familia.adreno());
+        } catch (Exception e) {
+            Log.i(TAG, "lista de drivers: " + e.getMessage());
+        }
+    }
+
     // baixa (ou reaproveita) a metade Android do par e a põe em uso; no automático, em teste
     static boolean instalarPar(Context c, DriverCatalog.Par par, boolean auto, Aviso av) {
         DriverCatalog.Asset a = par.arquivo();
@@ -519,6 +610,8 @@ final class Drivers {
                 comecarTeste(c, par.liberacao(), par.nome + " " + par.versao(), id, antes);
                 Set<String> manter = new HashSet<>(Arrays.asList(antes, id));
                 podar(c, manter);
+            } else if (!auto && !anterior.equals(id)) {
+                comecarTeste(c, "manual:" + id, par.nome + " " + par.versao(), id, anterior);
             }
             av.status((baixou ? Tr.t("Atualizado para ") : Tr.t("Usando ")) + par.nome + " " + par.versao() + (auto ? Tr.t(" (em teste até o jogo abrir)") : ""));
             return true;
@@ -532,10 +625,14 @@ final class Drivers {
     // escolha à mão de um driver já instalado, embutido ou o do aparelho
     static void escolherManual(Context c, String id) {
         JSONObject e = estado(c);
+        String anterior = e.optString("android", AUTO);
         por(e, "modo", MODO_MANUAL);
         por(e, "android", id);
         e.remove("teste");
         gravar(c, e);
+        // um driver de fora (importado, PanVK, RADV) fica em teste: duas aberturas sem jogo e volta o anterior
+        if (!SISTEMA.equals(id) && !EMBUTIDOS.contains(id) && !anterior.equals(id))
+            comecarTeste(c, "manual:" + id, rotulo(c, id), id, anterior);
     }
 
     static void voltarAoAutomatico(Context c) {

@@ -395,6 +395,12 @@ constexpr uint32_t kMaxDrawsPerFrame = 2048;
 std::vector<Image> g_transient;
 std::unordered_map<uint64_t, Image> g_textures;
 std::unordered_map<uint64_t, uint64_t> g_tex_used; // textura -> último quadro de gravação que a usou
+// Texturas que trocam de conteúdo no mesmo endereço (Texture::slot): uma imagem por endereço, reenviada por cima.
+struct DynTex {
+    Image im;
+    uint64_t key = 0, usada = 0;
+};
+std::unordered_map<uint64_t, DynTex> g_dyn;
 uint64_t g_frame_no = 0;                            // quadros de gravação (frame_begin) desde o início
 std::vector<float> g_debug_vs; // cópias de alvos lidas como textura: vivem até o fim do quadro
 
@@ -454,6 +460,16 @@ bool frame_begin() {
                 destroy(it->second);
                 g_tex_used.erase(it->first);
                 it = g_textures.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    if (g_frame_no % 64 == 0)
+        for (auto it = g_dyn.begin(); it != g_dyn.end();) {
+            if (g_frame_no - it->second.usada > 128) {
+                g_tex_sets_stale = true;
+                destroy(it->second.im);
+                it = g_dyn.erase(it);
             } else {
                 ++it;
             }
@@ -727,9 +743,12 @@ uint32_t mip_levels(uint32_t w, uint32_t h) {
     return n;
 }
 
-bool upload_texture(Image &im, uint32_t w, uint32_t h, const uint8_t *rgba, bool mipmapped = false) {
+// reusar: a imagem já existe com o mesmo tamanho e níveis; o conteúdo novo vai por cima (as barreiras esperam quem
+// ainda a lê nos quadros anteriores, que vêm antes na mesma fila)
+bool upload_texture(Image &im, uint32_t w, uint32_t h, const uint8_t *rgba, bool mipmapped = false, bool reusar = false) {
     const uint32_t mips = mipmapped ? mip_levels(w, h) : 1;
-    if (!make_image(im, w, h, kColor,
+    if (!(reusar && im.img && im.w == w && im.h == h && im.mips == mips) &&
+        !make_image(im, w, h, kColor,
                     VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, mips))
         return false;
     g_stats.uploads++;
@@ -996,6 +1015,9 @@ bool is_borderless() { return win::borderless(); }
 static void rp_soltar_imagens();
 static bool rp_montar();
 static bool g_rp_on = false;
+static int g_rp_rot = 0;                     // pré-rotação: 0 nenhuma, 1 = 90, 2 = 180, 3 = 270 graus
+static VkExtent2D g_swap_phys{};             // tamanho real das imagens da swapchain (em pé, se pré-girada)
+static VkSurfaceTransformFlagBitsKHR g_swap_tr = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
 #endif
 // Swapchain do tamanho atual da janela (recriada ao redimensionar, entrar/sair da tela cheia, restaurar).
 static bool create_swapchain() {
@@ -1016,8 +1038,37 @@ static bool create_swapchain() {
     // sem pré-rotação: o compositor gira (o blit não sabe girar 90 graus). Com a transformação identidade o
     // tamanho é o da janela como o app a vê, não o currentExtent (que vem na orientação natural do aparelho)
     g_swap_extent = {(uint32_t)ANativeWindow_getWidth(g_anw), (uint32_t)ANativeWindow_getHeight(g_anw)};
+    {
+        // Apresentação por render pass em todo celular (VITART_PRESENT_RP=0 volta ao blit). O blit direto na imagem
+        // da tela dava quadros pretos/piscadas em drivers cujo gralloc comprime a imagem da tela (Mali; também
+        // relatado em Xclipse/A55-A56 e PowerVR/Motorola); com o desenho final num render pass isso some, e o
+        // mesmo desenho faz a pré-rotação.
+        static bool decidiu = false;
+        if (!decidiu) {
+            decidiu = true;
+            const char *e = getenv("VITART_PRESENT_RP");
+            g_rp_on = !(e && *e == '0');
+        }
+        // Pré-rotação: sem ela o compositor gira cada quadro (o jogo é paisagem, a tela é retrato), por hardware
+        // ou com uma passada extra na GPU (1-3 ms e clock de GPU mais alto, segundo o Android). Com ela, a imagem já
+        // vai na orientação da tela e o compositor só a exibe. VITART_SEM_PRE_ROTACAO=1 desliga.
+        g_rp_rot = 0, g_swap_tr = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+        if (g_rp_on && !getenv("VITART_SEM_PRE_ROTACAO") && (caps.supportedTransforms & caps.currentTransform)) {
+            switch (caps.currentTransform) {
+            case VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR: g_rp_rot = 1; break;
+            case VK_SURFACE_TRANSFORM_ROTATE_180_BIT_KHR: g_rp_rot = 2; break;
+            case VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR: g_rp_rot = 3; break;
+            default: break;
+            }
+            if (g_rp_rot) g_swap_tr = caps.currentTransform;
+        }
+        if (const char *e = getenv("VITART_ROT_SHADER")) g_rp_rot = std::atoi(e) & 3; // depuração do sentido
+        const bool deitada = g_swap_tr == VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR || g_swap_tr == VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR;
+        g_swap_phys = deitada ? VkExtent2D{g_swap_extent.height, g_swap_extent.width} : g_swap_extent;
+    }
 #else
     g_swap_extent = caps.currentExtent.width != UINT32_MAX ? caps.currentExtent : VkExtent2D{1440, 816};
+    g_swap_phys = g_swap_extent;
 #endif
     if (!g_swap_extent.width || !g_swap_extent.height) return true; // minimizada: recria quando voltar
     VkSwapchainCreateInfoKHR ci{VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};
@@ -1026,12 +1077,15 @@ static bool create_swapchain() {
     if (caps.maxImageCount && ci.minImageCount > caps.maxImageCount) ci.minImageCount = caps.maxImageCount;
     ci.imageFormat = fmt.format;
     ci.imageColorSpace = fmt.colorSpace;
-    ci.imageExtent = g_swap_extent;
+    ci.imageExtent = g_swap_phys;
     ci.imageArrayLayers = 1;
     ci.imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
 #ifdef __ANDROID__
-    ci.preTransform = (caps.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR) ? VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR
-                                                                                        : caps.currentTransform;
+    // com o render pass a imagem da tela só é anexo de cor: sem TRANSFER_DST o gralloc pode comprimi-la à vontade
+    if (g_rp_on) ci.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    ci.preTransform = g_rp_rot || g_swap_tr != VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR ? g_swap_tr
+                      : (caps.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR) ? VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR
+                                                                                           : caps.currentTransform;
     ci.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
     for (VkCompositeAlphaFlagBitsKHR a : {VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR, VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR,
                                           VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR, VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR})
@@ -1064,20 +1118,25 @@ static bool create_swapchain() {
         // tela (os controles por cima mudam a composição do SurfaceFlinger e o mailbox mostrava quadros fora de
         // ordem); o compositor do Android já dá o ritmo. VITART_MAILBOX=1 (teste) volta ao mailbox.
         if (g_vsync && !getenv("VITART_MAILBOX") && !getenv("VITART_NOVSYNC")) pref.clear();
-        // na Mali (ARM, vendorID 0x13B5) FIFO mesmo com o VSync desligado: o piscar ao tocar vinha do mailbox
-        {
-            VkPhysicalDeviceProperties pp{};
-            vkGetPhysicalDeviceProperties(g_phys, &pp);
-            if (pp.vendorID == 0x13B5 && !getenv("VITART_MAILBOX")) pref.clear();
-        }
-#endif
+        // FIFO sempre no celular, mesmo com o VSync desligado (Samsung, Qualcomm e Arm pedem FIFO: o MAILBOX joga
+        // quadros fora, gasta bateria e calor, e mostrou quadros fora de ordem na Mali e na Xclipse). O FPS máximo
+        // fica na taxa da tela. VITART_MAILBOX=1 (teste) volta ao mailbox.
+        if (!getenv("VITART_MAILBOX")) pref.clear();
+        if (getenv("VITART_NOVSYNC")) pref.insert(pref.begin(), VK_PRESENT_MODE_IMMEDIATE_KHR);
+#else
         if (getenv("VITART_NOVSYNC") || !g_vsync) pref.insert(pref.begin(), VK_PRESENT_MODE_IMMEDIATE_KHR);
+#endif
         for (VkPresentModeKHR m : pref)
             if (std::find(modes.begin(), modes.end(), m) != modes.end()) {
                 ci.presentMode = m;
                 break;
             }
     }
+#ifdef __ANDROID__
+    // FIFO: o mínimo do driver, com pelo menos 3 imagens (o +1 do MAILBOX só somava memória e um quadro de atraso)
+    if (ci.presentMode == VK_PRESENT_MODE_FIFO_KHR) ci.minImageCount = std::max(caps.minImageCount, 3u);
+    if (caps.maxImageCount && ci.minImageCount > caps.maxImageCount) ci.minImageCount = caps.maxImageCount;
+#endif
     ci.clipped = VK_TRUE;
     ci.oldSwapchain = g_swap;
     static uint32_t refeitas = 0;
@@ -1096,16 +1155,14 @@ static bool create_swapchain() {
     g_swap_images.resize(ni);
     vkGetSwapchainImagesKHR(g_dev, g_swap, &ni, g_swap_images.data());
 #ifdef __ANDROID__
+    rp_montar();
+    // o render pass falhou depois de a swapchain nascer sem TRANSFER_DST (e talvez pré-girada): refaz para o blit
+    if (!g_rp_on && !(ci.imageUsage & VK_IMAGE_USAGE_TRANSFER_DST_BIT)) win::mark_resized();
     {
-        static bool decidiu = false;
-        if (!decidiu) {
-            decidiu = true;
-            VkPhysicalDeviceProperties pp{};
-            vkGetPhysicalDeviceProperties(g_phys, &pp);
-            const char *e = getenv("VITART_PRESENT_RP");
-            g_rp_on = e && *e ? *e == '1' : pp.vendorID == 0x13B5; // Mali (ARM)
-        }
-        rp_montar();
+        static int avisos = 0;
+        if (avisos++ < 4)
+            vt::logf("vitart: tela %ux%u, imagens %ux%u, %s, pré-rotação %d", g_swap_extent.width, g_swap_extent.height,
+                     g_swap_phys.width, g_swap_phys.height, g_rp_on ? "render pass" : "blit", g_rp_rot * 90);
     }
 #endif
     return true;
@@ -1180,6 +1237,8 @@ static bool rp_pipeline(VkFormat fmt) {
         VKC(vkCreateDescriptorSetLayout(g_dev, &li, nullptr, &g_rp_dsl));
         VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
         pli.setLayoutCount = 1, pli.pSetLayouts = &g_rp_dsl;
+        VkPushConstantRange pcr{VK_SHADER_STAGE_VERTEX_BIT, 0, 4}; // rotação
+        pli.pushConstantRangeCount = 1, pli.pPushConstantRanges = &pcr;
         VKC(vkCreatePipelineLayout(g_dev, &pli, nullptr, &g_rp_layout));
         VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1};
         VkDescriptorPoolCreateInfo pci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
@@ -1240,7 +1299,7 @@ static bool rp_montar() {
         g_rp_views.push_back(v);
         VkFramebufferCreateInfo fi{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
         fi.renderPass = g_rp_pass, fi.attachmentCount = 1, fi.pAttachments = &v;
-        fi.width = g_swap_extent.width, fi.height = g_swap_extent.height, fi.layers = 1;
+        fi.width = g_swap_phys.width, fi.height = g_swap_phys.height, fi.layers = 1;
         VkFramebuffer fb = VK_NULL_HANDLE;
         if (vkCreateFramebuffer(g_dev, &fi, nullptr, &fb) != VK_SUCCESS) return g_rp_on = false;
         g_rp_fbs.push_back(fb);
@@ -1263,11 +1322,13 @@ static void rp_desenhar(uint32_t idx) {
     barrier(g_rp_img, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     VkRenderPassBeginInfo bi{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
     bi.renderPass = g_rp_pass, bi.framebuffer = g_rp_fbs[idx];
-    bi.renderArea = {{0, 0}, g_swap_extent};
+    bi.renderArea = {{0, 0}, g_swap_phys};
     vkCmdBeginRenderPass(g_pcmd, &bi, VK_SUBPASS_CONTENTS_INLINE);
     vkCmdBindPipeline(g_pcmd, VK_PIPELINE_BIND_POINT_GRAPHICS, g_rp_pipe);
-    VkViewport vp{0.f, 0.f, (float)g_swap_extent.width, (float)g_swap_extent.height, 0.f, 1.f};
-    VkRect2D sc{{0, 0}, g_swap_extent};
+    VkViewport vp{0.f, 0.f, (float)g_swap_phys.width, (float)g_swap_phys.height, 0.f, 1.f};
+    VkRect2D sc{{0, 0}, g_swap_phys};
+    const int32_t rot = g_rp_rot;
+    vkCmdPushConstants(g_pcmd, g_rp_layout, VK_SHADER_STAGE_VERTEX_BIT, 0, 4, &rot);
     vkCmdSetViewport(g_pcmd, 0, 1, &vp);
     vkCmdSetScissor(g_pcmd, 0, 1, &sc);
     vkCmdBindDescriptorSets(g_pcmd, VK_PIPELINE_BIND_POINT_GRAPHICS, g_rp_layout, 0, 1, &g_rp_set, 0, nullptr);
@@ -1697,6 +1758,12 @@ bool present(uint32_t addr) {
     // swapchain por isso era um vkDeviceWaitIdle por quadro e prendia o jogo em 30 FPS; o tamanho de verdade
     // chega pelo surfaceChanged do Java.
     if (pr == VK_ERROR_OUT_OF_DATE_KHR) win::mark_resized();
+    if (pr == VK_SUBOPTIMAL_KHR && g_rp_on && g_swap_tr != VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR) {
+        // com pré-rotação o SUBOPTIMAL só vem quando a orientação da tela mudou (girou 180 graus): refaz
+        VkSurfaceCapabilitiesKHR c2;
+        if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(g_phys, g_surface, &c2) == VK_SUCCESS && c2.currentTransform != g_swap_tr)
+            win::mark_resized();
+    }
     if (pr == VK_ERROR_SURFACE_LOST_KHR) {
         drop_window();
         g_win_gen = ~0u;
@@ -1799,8 +1866,13 @@ bool init(bool validation, bool window) {
     vkGetDeviceQueue(g_dev, g_qfam, 0, &g_queue);
     {   // profundidade com stencil que sirva de anexo e de amostra (o GXM lê a profundidade como textura)
         const VkFormatFeatureFlags need = VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
-        // VITART_DEPTH=24 (teste de desempenho): D24S8 primeiro, metade da banda de profundidade num tiler
-        static const bool d24 = getenv("VITART_DEPTH") && std::atoi(getenv("VITART_DEPTH")) == 24;
+        // D24S8 primeiro na Adreno: o D32S8 ocupa o dobro da GMEM (blocos menores, mais passadas), o stencil dele
+        // não é comprimido e o driver da Qualcomm tem erros conhecidos com limpeza de D32F. O Vita usa S8D24 na
+        // maioria dos jogos, então a precisão é a mesma do original. VITART_DEPTH=32 ou 24 força um dos dois.
+        VkPhysicalDeviceProperties vp0;
+        vkGetPhysicalDeviceProperties(g_phys, &vp0);
+        const char *de = getenv("VITART_DEPTH");
+        const bool d24 = de && *de ? std::atoi(de) == 24 : vp0.vendorID == 0x5143; // Qualcomm
         for (VkFormat f : d24 ? std::initializer_list<VkFormat>{VK_FORMAT_D24_UNORM_S8_UINT, VK_FORMAT_D32_SFLOAT_S8_UINT}
                               : std::initializer_list<VkFormat>{VK_FORMAT_D32_SFLOAT_S8_UINT, VK_FORMAT_D24_UNORM_S8_UINT}) {
             VkFormatProperties fp;
@@ -2520,6 +2592,31 @@ bool draw(const Draw &d) {
         }
         if (!t.rgba) continue;
         const uint64_t h = keys[ti];
+        if (t.slot && !g_textures.count(h)) {
+            DynTex &dt = g_dyn[t.slot];
+            const bool mm = t.mip_count != 0 && t.width > 1 && t.height > 1;
+            if (dt.key != h) {
+                const uint32_t mips = mm ? mip_levels(t.width, t.height) : 1;
+                if (dt.im.img && (dt.im.w != t.width || dt.im.h != t.height || dt.im.mips != mips)) {
+                    // tamanho novo no mesmo endereço: a antiga sai pelo caminho normal (128 quadros sem uso)
+                    const uint64_t velha = (uint64_t)(uintptr_t)dt.im.img * 0x9E3779B97F4A7C15ull | 1;
+                    g_textures.emplace(velha, dt.im);
+                    g_tex_used[velha] = g_frame_no;
+                    dt.im = {};
+                }
+                if (!dt.im.img) {
+                    static int avisos = 0;
+                    if (avisos++ < 6)
+                        vt::logf("vitart: textura %ux%u em 0x%08x troca de conteúdo a cada quadro: imagem reaproveitada (%zu texturas, %zu assim)",
+                                 t.width, t.height, (uint32_t)(t.slot >> 32), g_textures.size(), g_dyn.size());
+                }
+                if (!upload_texture(dt.im, t.width, t.height, t.rgba, mm, true)) return false;
+                dt.key = h;
+            }
+            dt.usada = g_frame_no;
+            img_info[t.binding].imageView = dt.im.view;
+            continue;
+        }
         auto it = g_textures.find(h);
         if (it == g_textures.end()) {
             Image im;
@@ -2849,6 +2946,7 @@ void shutdown() {
     for (auto &kv : g_pipes) if (kv.second) vkDestroyPipeline(g_dev, kv.second, nullptr);
     for (auto &kv : g_modules) if (kv.second) vkDestroyShaderModule(g_dev, kv.second, nullptr);
     for (auto &kv : g_textures) destroy(kv.second);
+    for (auto &kv : g_dyn) destroy(kv.second.im);
     for (auto &kv : g_snaps) destroy(kv.second.im);
     destroy(g_ovl);
     destroy(g_banner_buf);

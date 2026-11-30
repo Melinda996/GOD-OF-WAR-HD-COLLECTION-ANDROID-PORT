@@ -24,6 +24,9 @@ struct Texture {
     uint32_t width = 1, height = 1;
     const uint8_t *rgba = nullptr; // width*height*4
     uint64_t key = 0;              // != 0: identifica o conteúdo (evita o hash dos pixels a cada desenho)
+    // != 0: textura que troca de conteúdo no mesmo endereço (o vídeo Bink, um quadro por quadro): a mesma imagem
+    // da GPU é reaproveitada e o conteúdo novo é enviado por cima, em vez de uma imagem nova a cada quadro
+    uint64_t slot = 0;
     // Amostragem pedida pelo jogo (palavra 0 do SceGxmTexture): SceGxmTextureFilter (0 ponto, 1 linear)
     // e SceGxmTextureAddrMode de u e v.
     uint8_t mag = 1, min = 1, addr_u = 0, addr_v = 0;

@@ -50,7 +50,8 @@ final class ControlesView extends View {
         boolean apertado;
         int braco; // direcional: braços apertados em bits (1 cima, 2 direita, 4 baixo, 8 esquerda)
         float kx, ky;   // analógico: deslocamento do topo, -1..1
-        long ultimoToque;
+        float picoX, picoY; // analógico: o maior desvio deste toque (o toque rápido solta já de volta ao centro)
+        long ultimoToque, inicio, soltoEm;
         Bitmap solto, preso, base;
         Bitmap[] bracos;
 
@@ -118,6 +119,10 @@ final class ControlesView extends View {
     private final Saida saida;
     private final Vibrator vibrador;
     private float tamanho = 1f, opacidade = 0.8f;
+    // zona morta dos analógicos (0 a 0,30): vale para os da tela e para os do controle físico (GameActivity)
+    private float zonaMorta = 0.10f;
+
+    float zonaMorta() { return zonaMorta; }
     private boolean vibrar = true, escondidos, editando, menuAberto;
     // visual: 0 Clássico (pedra e ouro do jogo), 1 Cristal (DualSense em vidro, Aero), 2 Minimalista (traço; máscara 3D ao tocar)
     private static final String[] VISUAIS = {Tr.t("Clássico"), Tr.t("Cristal"), Tr.t("Minimalista")}, VISUAIS_ID = {"classico", "cristal", "minimalista"};
@@ -126,8 +131,8 @@ final class ControlesView extends View {
     private int dedoTela = -1;      // o dedo que está no painel de toque do Vita
     private int botoes;
     private final Paint colar = new Paint(Paint.FILTER_BITMAP_FLAG);
-    private final RectF[] itens = new RectF[9];
-    private final float[] meioAjuste = new float[9]; // Cristal: x entre o − e o + de cada ajuste
+    private final RectF[] itens = new RectF[10];
+    private final float[] meioAjuste = new float[10]; // Cristal: x entre o − e o + de cada ajuste
 
     ControlesView(Context ctx, Saida saida) {
         super(ctx);
@@ -160,6 +165,7 @@ final class ControlesView extends View {
         tamanho = prefs.getFloat("tamanho", 1f);
         opacidade = prefs.getFloat("opacidade", 0.8f);
         vibrar = prefs.getBoolean("vibrar", true);
+        zonaMorta = Math.max(0f, Math.min(0.30f, prefs.getFloat("zona_morta", 0.10f)));
         escondidos = prefs.getBoolean("escondidos", false);
         visual = Math.max(0, java.util.Arrays.asList(VISUAIS_ID).indexOf(prefs.getString("visual", "cristal")));
         if (!prefs.getBoolean("v3", false)) { // uma vez: volta ao visual do DualSense (Cristal) e mostra os controles
@@ -175,7 +181,7 @@ final class ControlesView extends View {
 
     private void gravar() {
         SharedPreferences.Editor e = prefs.edit();
-        e.putFloat("tamanho", tamanho).putFloat("opacidade", opacidade).putBoolean("vibrar", vibrar)
+        e.putFloat("tamanho", tamanho).putFloat("opacidade", opacidade).putBoolean("vibrar", vibrar).putFloat("zona_morta", zonaMorta)
                 .putBoolean("escondidos", escondidos).putString("visual", VISUAIS_ID[visual]);
         for (Controle c : controles) e.putFloat(LAYOUT + c.id + ".x", c.dx).putFloat(LAYOUT + c.id + ".y", c.dy);
         e.apply();
@@ -395,6 +401,7 @@ final class ControlesView extends View {
                 Tr.t("Continuar"),
                 Tr.t("Opacidade   ") + Math.round(opacidade * 100) + "%",
                 Tr.t("Tamanho   ") + Math.round(tamanho * 100) + "%",
+                Tr.t("Zona morta   ") + Math.round(zonaMorta * 100) + "%",
                 Tr.t("Vibração   ") + (vibrar ? Tr.t("ligada") : Tr.t("desligada")),
                 Tr.t("Visual   ") + VISUAIS[visual],
                 escondidos ? Tr.t("Mostrar controles") : Tr.t("Esconder controles"),
@@ -454,7 +461,7 @@ final class ControlesView extends View {
             float y = topo + passo * i;
             itens[i] = new RectF(cx.left, y, cx.right, y + passo);
             Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-            boolean ajuste = i >= 1 && i <= 2;
+            boolean ajuste = i >= 1 && i <= 3;
             p.setColor(i == t.length - 1 ? 0xFFE0A08A : Arte.OURO_CLARO);
             p.setShadowLayer(6 * dp, 0, 0, i == 0 ? Arte.BRASA : 0xAA7A2A0A);
             String s = ajuste ? "-   " + t[i] + "   +" : t[i]; // a fonte do jogo não tem setas
@@ -502,7 +509,7 @@ final class ControlesView extends View {
             float y = topo + passo * i;
             itens[i] = new RectF(cx.left, y, cx.right, y + passo);
             if (i > 0) c.drawRect(cx.left + 20 * dp, y, cx.right - 20 * dp, y + Math.max(1f, 0.6f * dp), linha);
-            boolean ajuste = i >= 1 && i <= 2;
+            boolean ajuste = i >= 1 && i <= 3;
             String[] partes = t[i].split(" {3}");
             Paint n = new Paint(Paint.ANTI_ALIAS_FLAG);
             n.setTypeface(i == 0 ? DesenhoAero.SISTEMA : android.graphics.Typeface.DEFAULT);
@@ -539,16 +546,17 @@ final class ControlesView extends View {
                 tamanho = Math.max(0.6f, Math.min(1.5f, tamanho + (mais ? 0.1f : -0.1f)));
                 redesenhar();
                 break;
-            case 3: vibrar = !vibrar; break;
-            case 4: visual = (visual + 1) % VISUAIS.length; redesenhar(); break;
-            case 5: escondidos = !escondidos; menuAberto = false; break;
-            case 6: comecarEdicao(); break;
-            case 7:
+            case 3: zonaMorta = Math.round(Math.max(0f, Math.min(0.30f, zonaMorta + (mais ? 0.05f : -0.05f))) * 20) / 20f; break;
+            case 4: vibrar = !vibrar; break;
+            case 5: visual = (visual + 1) % VISUAIS.length; redesenhar(); break;
+            case 6: escondidos = !escondidos; menuAberto = false; break;
+            case 7: comecarEdicao(); break;
+            case 8:
                 for (Controle c : controles) { c.dx = c.dx0; c.dy = c.dy0; }
                 tamanho = 1f;
                 redesenhar();
                 break;
-            case 8: menuAberto = false; saida.sair(); break;
+            case 9: menuAberto = false; saida.sair(); break;
             default: return;
         }
         tique();
@@ -616,10 +624,20 @@ final class ControlesView extends View {
     }
 
     private void apertar(int id, float x, float y) {
+        // Onde as áreas se sobrepõem (o R3 e o Quadrado encostam na borda do analógico direito), o toque fica com o
+        // controle de cujo centro ele está mais perto, na proporção do tamanho; antes ia para o último desenhado e a
+        // esquiva começada na borda do analógico virava R3 ou Quadrado.
+        Controle melhor = null;
+        float melhorD = Float.MAX_VALUE;
         for (int k = controles.size() - 1; k >= 0; k--) {
             Controle c = controles.get(k);
             if (c.tipo != Tipo.MENU && !visiveis()) continue;
             if (c.dedo >= 0 || !c.dentro(x, y)) continue;
+            if (c.tipo == Tipo.MENU) { melhor = c; break; }
+            float d = (float) Math.hypot(x - c.cx(), y - c.cy()) / Math.max(1f, c.raio());
+            if (d < melhorD) { melhorD = d; melhor = c; }
+        }
+        for (Controle c : melhor == null ? java.util.Collections.<Controle>emptyList() : java.util.Collections.singletonList(melhor)) {
             if (c.tipo == Tipo.MENU) {
                 menuAberto = true;
                 tique();
@@ -630,6 +648,8 @@ final class ControlesView extends View {
                 long agora = System.currentTimeMillis();
                 if (agora - c.ultimoToque < 280) c.apertado = true;
                 c.ultimoToque = agora;
+                c.inicio = agora;
+                c.picoX = c.picoY = 0;
             }
             mover(id, x, y);
             tique();
@@ -653,8 +673,12 @@ final class ControlesView extends View {
                 case ANALOGICO: {
                     float alc = c.raio() * 0.55f;
                     float nx = dx / alc, ny = dy / alc, m = (float) Math.hypot(nx, ny);
-                    if (m > 1) { nx /= m; ny /= m; }
+                    if (m > 1) { nx /= m; ny /= m; m = 1; }
+                    // zona morta radial: até ela, centro; depois, de 0 a 1 de novo (sem salto na borda)
+                    if (m <= zonaMorta) { nx = ny = 0; }
+                    else if (zonaMorta > 0) { float k = (m - zonaMorta) / (1 - zonaMorta) / m; nx *= k; ny *= k; }
                     c.kx = nx; c.ky = ny;
+                    if (nx * nx + ny * ny > c.picoX * c.picoX + c.picoY * c.picoY) { c.picoX = nx; c.picoY = ny; }
                     break;
                 }
                 case DIRECIONAL: {
@@ -704,7 +728,23 @@ final class ControlesView extends View {
             c.dedo = -1;
             c.apertado = false;
             c.braco = 0;
-            c.kx = c.ky = 0;
+            long agora = System.currentTimeMillis();
+            // Toque rápido (a esquiva é um peteleco no analógico direito): encostar, mexer e soltar cabe em menos de um
+            // quadro do jogo, que lia o controle já no centro e a esquiva não saía. O maior desvio fica 70 ms.
+            if (c.tipo == Tipo.ANALOGICO && agora - c.inicio < 250 && (c.picoX != 0 || c.picoY != 0)) {
+                c.kx = c.picoX; c.ky = c.picoY;
+                c.soltoEm = agora;
+                final Controle alvo = c;
+                postDelayed(() -> {
+                    if (alvo.dedo < 0 && alvo.soltoEm == agora) {
+                        alvo.kx = alvo.ky = 0;
+                        enviar();
+                        invalidate();
+                    }
+                }, 70);
+            } else {
+                c.kx = c.ky = 0;
+            }
         }
     }
 

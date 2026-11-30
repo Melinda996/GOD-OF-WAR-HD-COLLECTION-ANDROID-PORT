@@ -429,12 +429,17 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     public boolean dispatchGenericMotionEvent(MotionEvent e) {
         if (doControle(e.getDevice()) && e.getAction() == MotionEvent.ACTION_MOVE) {
             InputDevice d = e.getDevice();
-            fisLx = zona(e, d, MotionEvent.AXIS_X);
-            fisLy = zona(e, d, MotionEvent.AXIS_Y);
-            fisRx = zona(e, d, MotionEvent.AXIS_Z);
-            fisRy = zona(e, d, MotionEvent.AXIS_RZ);
+            final float dz = controles.zonaMorta();
+            float[] l = zona(e.getAxisValue(MotionEvent.AXIS_X), e.getAxisValue(MotionEvent.AXIS_Y), dz);
+            int[] dir = eixosDireitos(d);
+            float[] r = zona(e.getAxisValue(dir[0]), e.getAxisValue(dir[1]), dz);
+            fisLx = l[0]; fisLy = l[1]; fisRx = r[0]; fisRy = r[1];
             fisL2 = Math.max(e.getAxisValue(MotionEvent.AXIS_LTRIGGER), e.getAxisValue(MotionEvent.AXIS_BRAKE));
             fisR2 = Math.max(e.getAxisValue(MotionEvent.AXIS_RTRIGGER), e.getAxisValue(MotionEvent.AXIS_GAS));
+            if (dir[0] == MotionEvent.AXIS_RX) { // analógico em RX/RY: os gatilhos, se houver, ficam em Z/RZ
+                fisL2 = Math.max(fisL2, gatilho(d, e, MotionEvent.AXIS_Z));
+                fisR2 = Math.max(fisR2, gatilho(d, e, MotionEvent.AXIS_RZ));
+            }
             float hx = e.getAxisValue(MotionEvent.AXIS_HAT_X), hy = e.getAxisValue(MotionEvent.AXIS_HAT_Y);
             hatBotoes = (hx < -0.5f ? ControlesView.ESQUERDA : 0) | (hx > 0.5f ? ControlesView.DIREITA : 0)
                     | (hy < -0.5f ? ControlesView.CIMA : 0) | (hy > 0.5f ? ControlesView.BAIXO : 0);
@@ -452,12 +457,40 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         return super.dispatchGenericMotionEvent(e);
     }
 
-    private static float zona(MotionEvent e, InputDevice d, int eixo) {
+    // zona morta radial (a do menu dos controles): até ela o analógico fica no centro, depois vai de 0 a 1 sem salto
+    private static float[] zona(float x, float y, float dz) {
+        float m = (float) Math.hypot(x, y);
+        if (m > 1) { x /= m; y /= m; m = 1; }
+        if (m <= dz || m == 0) return new float[]{0, 0};
+        float k = (m - dz) / (1 - dz) / m;
+        return new float[]{x * k, y * k};
+    }
+
+    // O analógico direito: no padrão do Android vem em Z/RZ, mas vários controles (e alguns drivers de Xbox e genéricos)
+    // o mandam em RX/RY, e então ele "não respondia". Eixo de analógico vai de -1 a 1; gatilho começa em 0.
+    private final android.util.SparseArray<int[]> eixosDir = new android.util.SparseArray<>();
+
+    private int[] eixosDireitos(InputDevice d) {
+        int[] p = eixosDir.get(d.getId());
+        if (p != null) return p;
+        boolean zr = analogico(d, MotionEvent.AXIS_Z) && analogico(d, MotionEvent.AXIS_RZ);
+        boolean rxy = analogico(d, MotionEvent.AXIS_RX) && analogico(d, MotionEvent.AXIS_RY);
+        p = !zr && rxy ? new int[]{MotionEvent.AXIS_RX, MotionEvent.AXIS_RY} : new int[]{MotionEvent.AXIS_Z, MotionEvent.AXIS_RZ};
+        eixosDir.put(d.getId(), p);
+        android.util.Log.i("Controle", d.getName() + ": analógico direito em " + (p[0] == MotionEvent.AXIS_RX ? "RX/RY" : "Z/RZ"));
+        return p;
+    }
+
+    private static boolean analogico(InputDevice d, int eixo) {
+        InputDevice.MotionRange r = d.getMotionRange(eixo);
+        return r != null && r.getMin() < -0.5f;
+    }
+
+    private static float gatilho(InputDevice d, MotionEvent e, int eixo) {
+        InputDevice.MotionRange r = d.getMotionRange(eixo);
+        if (r == null) return 0;
         float v = e.getAxisValue(eixo);
-        InputDevice.MotionRange r = d.getMotionRange(eixo, e.getSource());
-        float z = r != null ? Math.max(r.getFlat(), 0.12f) : 0.12f;
-        if (Math.abs(v) < z) return 0;
-        return Math.signum(v) * (Math.abs(v) - z) / (1 - z);
+        return r.getMin() < -0.5f ? (v + 1) / 2 : v;
     }
 
     // ---------------------------------------------------------------- chamado pelo vitart (jni.cpp)

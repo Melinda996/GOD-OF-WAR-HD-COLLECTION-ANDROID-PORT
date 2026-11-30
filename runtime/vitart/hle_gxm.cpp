@@ -300,6 +300,7 @@ struct TexEntry {
     uint64_t qhash = 0;       // hash rápido (amostras) da última verificação completa
     bool font = false;        // é o atlas da fonte da interface (ver squeeze_text)
     uint8_t calma = 0;        // vezes seguidas que a conferência completa achou o mesmo conteúdo
+    uint8_t trocas = 0;       // vezes que o conteúdo mudou no mesmo endereço (o vídeo muda a cada quadro)
 };
 // Chave (a do pack, com a paleta) do atlas da fonte da interface: "godofwareurope", 256x256, a única fonte dos
 // dois jogos (o mesmo atlas em todos os WADs, conferido com tools/texpack_match.py).
@@ -1781,6 +1782,7 @@ static void vk_draw_impl(Context &c, uint32_t prim, uint32_t itype, uint32_t ida
                             g_census[k]++;
                         }
                     }
+                    if (e.px && h != e.hash && e.trocas < 255) e.trocas++;
                     e.px = px;
                     e.hash = h;
                 }
@@ -1798,6 +1800,11 @@ static void vk_draw_impl(Context &c, uint32_t prim, uint32_t itype, uint32_t ida
             keep.push_back(e.px);
             t.rgba = e.px->data();
             t.key = (e.kbm_used ? e.hash ^ (e.icon_mode == 3 ? kSwitchSalt : e.icon_mode == 2 ? kXboxSalt : e.icon_mode == 1 ? kKbmSalt : kPs5Salt) : e.rw ? e.hash ^ 0x9E3779B97F4A7C15ull : e.hash) | 1; // HD do pack é outra textura na GPU
+            // a partir da 2ª troca de conteúdo, a imagem da GPU é reaproveitada (só a textura original: HD e ícones
+            // têm chave própria). Sem isso o vídeo criava 3 imagens por quadro (~3 MB), que só saíam 128 quadros
+            // depois: ~400 MB numa cena, e no celular com pouca memória a alocação falhava e o vídeo ficava verde.
+            if (e.trocas >= 2 && !e.rw && !e.kbm_used)
+                t.slot = ((uint64_t)info.data << 32 | (uint64_t)(info.width & 0xFFFF) << 16 | (info.height & 0xFFFF)) | 1;
             if (e.rw) {
                 // HD do pack: tamanho do PNG e cadeia de mipmaps completa (sem cintilar de longe).
                 t.width = e.rw, t.height = e.rh;

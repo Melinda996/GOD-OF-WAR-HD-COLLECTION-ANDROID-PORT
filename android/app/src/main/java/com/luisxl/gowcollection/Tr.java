@@ -119,6 +119,16 @@ final class Tr {
         p("  ·  baixa ao escolher", "  ·  downloads when chosen", "  ·  se descarga al elegirlo", "  ·  téléchargé au choix", "  ·  wird bei Auswahl geladen", "  ·  si scarica quando lo scegli");
         p("Turnip que vem no app, funciona sem internet", "Turnip bundled with the app, works offline", "Turnip incluido en la app, funciona sin internet", "Turnip inclus dans l'appli, fonctionne hors ligne", "Turnip in der App enthalten, funktioniert offline", "Turnip incluso nell'app, funziona offline");
         p("Importado", "Imported", "Importado", "Importé", "Importiert", "Importato");
+        p("Banners-Turnip · todas as Adreno (AIO)", "Banners-Turnip · all Adreno (AIO)", "Banners-Turnip · todas las Adreno (AIO)", "Banners-Turnip · toutes les Adreno (AIO)", "Banners-Turnip · alle Adreno (AIO)", "Banners-Turnip · tutte le Adreno (AIO)");
+        p("Importar driver", "Import driver", "Importar driver", "Importer un pilote", "Treiber importieren", "Importa driver");
+        p("Atualizar lista", "Refresh list", "Actualizar lista", "Actualiser la liste", "Liste aktualisieren", "Aggiorna elenco");
+        p("Arraste para ver mais", "Drag to see more", "Arrastra para ver más", "Faites glisser pour voir plus", "Ziehen, um mehr zu sehen", "Trascina per vedere altro");
+        p("Arquivo .zip ou .so (Turnip, PanVK, RADV...); ou copie para a pasta drivers do jogo", "A .zip or .so file (Turnip, PanVK, RADV...); or copy it into the game's drivers folder", "Archivo .zip o .so (Turnip, PanVK, RADV...); o cópialo en la carpeta drivers del juego", "Fichier .zip ou .so (Turnip, PanVK, RADV...) ; ou copiez-le dans le dossier drivers du jeu", ".zip- oder .so-Datei (Turnip, PanVK, RADV...); oder in den drivers-Ordner des Spiels kopieren", "File .zip o .so (Turnip, PanVK, RADV...); oppure copialo nella cartella drivers del gioco");
+        p("Android · todas as Adreno", "Android · all Adreno", "Android · todas las Adreno", "Android · toutes les Adreno", "Android · alle Adreno", "Android · tutte le Adreno");
+        p("o pacote não tem meta.json nem uma biblioteca .so ARM64", "the package has neither a meta.json nor an ARM64 .so library", "el paquete no tiene meta.json ni una biblioteca .so ARM64", "le paquet n'a ni meta.json ni bibliothèque .so ARM64", "das Paket hat weder meta.json noch eine ARM64-.so-Bibliothek", "il pacchetto non ha né meta.json né una libreria .so ARM64");
+        p(": driver do aparelho; o PanVK fica na lista para testar", ": device driver; PanVK stays in the list to try", ": driver del dispositivo; PanVK queda en la lista para probar", " : pilote de l'appareil ; PanVK reste dans la liste pour essayer", ": Gerätetreiber; PanVK bleibt zum Testen in der Liste", ": driver del dispositivo; PanVK resta nell'elenco da provare");
+        p(": driver do aparelho; o Turnip fica na lista para testar", ": device driver; Turnip stays in the list to try", ": driver del dispositivo; Turnip queda en la lista para probar", " : pilote de l'appareil ; Turnip reste dans la liste pour essayer", ": Gerätetreiber; Turnip bleibt zum Testen in der Liste", ": driver del dispositivo; Turnip resta nell'elenco da provare");
+        p("Experimental  ·  ", "Experimental  ·  ", "Experimental  ·  ", "Expérimental  ·  ", "Experimentell  ·  ", "Sperimentale  ·  ");
         p("Importar pacote .zip", "Import .zip package", "Importar paquete .zip", "Importer un paquet .zip", ".zip-Paket importieren", "Importa pacchetto .zip");
         p("Pacote .zip de driver (AdrenoTools); ou copie o .zip para a pasta drivers do jogo", "Driver .zip package (AdrenoTools); or copy the .zip into the game's drivers folder", "Paquete .zip de controlador (AdrenoTools); o copia el .zip a la carpeta drivers del juego", "Paquet .zip de pilote (AdrenoTools) ; ou copiez le .zip dans le dossier drivers du jeu", "Treiber-.zip-Paket (AdrenoTools); oder kopiere die .zip in den Ordner drivers des Spiels", "Pacchetto .zip del driver (AdrenoTools); oppure copia lo .zip nella cartella drivers del gioco");
         p("Procurar atualizações", "Check for updates", "Buscar actualizaciones", "Rechercher des mises à jour", "Nach Updates suchen", "Cerca aggiornamenti");
@@ -246,6 +256,7 @@ final class Tr {
         p("Continuar", "Resume", "Continuar", "Reprendre", "Fortsetzen", "Riprendi");
         p("Opacidade   ", "Opacity   ", "Opacidad   ", "Opacité   ", "Deckkraft   ", "Opacità   ");
         p("Tamanho   ", "Size   ", "Tamaño   ", "Taille   ", "Größe   ", "Dimensione   ");
+        p("Zona morta   ", "Dead zone   ", "Zona muerta   ", "Zone morte   ", "Totzone   ", "Zona morta   ");
         p("Vibração   ", "Vibration   ", "Vibración   ", "Vibration   ", "Vibration   ", "Vibrazione   ");
         p("Visual   ", "Style   ", "Estilo   ", "Style   ", "Stil   ", "Stile   ");
         p("ligada", "on", "activada", "activée", "an", "attiva");

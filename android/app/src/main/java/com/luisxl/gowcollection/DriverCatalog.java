@@ -114,9 +114,9 @@ final class DriverCatalog {
                 String gpus = m.group(3).equals("Axxx") ? Tr.t("todas as Adreno") : m.group(3);
                 return new Tipo(m.group(1) != null, gpus + " · " + sabor, "wn-" + m.group(2), false);
             }),
-            new Fonte("Turnip CI", "Droid-Deck/Drivers-CI", false, (nome, tag) -> {
-                if (!nome.matches("^DD-Turnip-v\\d+\\.\\d+\\.\\d+\\.zip$")) return null;
-                return new Tipo(false, Tr.t("Android + Linux · todas as Adreno"), DD_TURNIP + ":" + tag, true);
+            new Fonte("DD-Turnip", "Droid-Deck/Drivers", false, (nome, tag) -> {
+                if (!nome.matches("^DD-Turnip-(Emu-)?v\\d+\\.\\d+\\.\\d+\\.zip$")) return null;
+                return new Tipo(false, Tr.t("Android · todas as Adreno"), DD_TURNIP + ":" + tag, true);
             }),
             // <Id>-Pair.zip: drivers abertos de GPUs que não são Adreno (PanVK no Mali, RADV no Xclipse), as duas metades num zip
             new Fonte(NON_ADRENO_LABEL, NON_ADRENO_REPO, true, (nome, tag) -> {
@@ -214,6 +214,7 @@ final class DriverCatalog {
             case BANNER_A8XX: return new Object[]{"Banners-Turnip · Adreno 8xx", fs(GpuInfo.Familia.A8XX)};
             case BANNER_710: return new Object[]{Tr.t("Banners-Turnip · Adreno 710/720/722 (teste)"), fs(GpuInfo.Familia.A7XX_BAIXO)};
             case BANNER_ONEUI: return new Object[]{Tr.t("Banners-Turnip · 8 Gen 2 no One UI"), fs(GpuInfo.Familia.A7XX)};
+            case "banner-banners-aio": return new Object[]{Tr.t("Banners-Turnip · todas as Adreno (AIO)"), TODAS_ADRENO};
             case WN_BALANCED: return new Object[]{"WinNative · Balanced", TODAS_ADRENO};
             case WN_PERFORMANCE: return new Object[]{"WinNative · Performance", TODAS_ADRENO};
             default: return new Object[]{chave, TODAS_ADRENO};
@@ -236,7 +237,7 @@ final class DriverCatalog {
             List<Asset> metades = por.get(k);
             Asset pac = null, tela = null, linux = null;
             for (Asset a : metades) {
-                if (a.pacote && pac == null) pac = a;
+                if (a.pacote && (pac == null || (a.nome.contains("-Emu-") && !pac.nome.contains("-Emu-")))) pac = a;
                 if (!a.pacote && !a.linux && tela == null) tela = a;
                 if (!a.pacote && a.linux && linux == null) linux = a;
             }
@@ -466,7 +467,7 @@ final class DriverCatalog {
                         if (t.pacote && r.optBoolean("prerelease") && !f.prerelease) continue;
                         String sha = sha256GitHub(a.optString("digest"));
                         if (sha == null) continue; // sem soma publicada, fica de fora (como no DroidDeck)
-                        if (!vistos.add(t.pacote ? t.par : t.linux + "|" + t.rotulo)) continue;
+                        if (!vistos.add(t.pacote ? t.par + "|" + nome : t.linux + "|" + t.rotulo)) continue;
                         Asset x = new Asset();
                         x.fonte = f.rotulo; x.tag = tag; x.nome = nome; x.url = a.getString("browser_download_url");
                         x.tamanho = a.optLong("size"); x.linux = t.linux; x.rotulo = t.rotulo; x.sha256 = sha; x.par = t.par;

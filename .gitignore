@@ -22,3 +22,5 @@ android/app/src/main/jniLibs/
 *.rif
 work.bin
 games/**/*.bin
+research_notes/
+reports/

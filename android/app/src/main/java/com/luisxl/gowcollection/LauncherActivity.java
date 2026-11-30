@@ -170,11 +170,25 @@ public final class LauncherActivity extends Activity {
         }
     }
 
+    // o nome que o seletor mostra (o último pedaço da Uri de um documento é um id, não o nome)
+    private String nomeDoc(Uri u) {
+        try (android.database.Cursor c = getContentResolver().query(u, new String[]{android.provider.OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                String n = c.getString(0);
+                if (n != null && !n.isEmpty()) return n;
+            }
+        } catch (Exception ignorada) {
+            // cai no pedaço da Uri
+        }
+        return String.valueOf(u.getLastPathSegment());
+    }
+
     void escolherZip() {
         Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         i.addCategory(Intent.CATEGORY_OPENABLE);
         i.setType("*/*");
-        i.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"application/zip", "application/x-zip-compressed", "application/octet-stream"});
+        i.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"application/zip", "application/x-zip-compressed", "application/octet-stream",
+                "application/x-sharedlib", "application/x-elf"});
         try {
             startActivityForResult(i, PEDIR_ZIP);
         } catch (Exception e) {
@@ -214,8 +228,15 @@ public final class LauncherActivity extends Activity {
         final Uri u = dados.getData();
         new Thread(() -> {
             String msg;
-            try (InputStream in = getContentResolver().openInputStream(u)) {
-                String id = Drivers.instalarZip(this, in, String.valueOf(u.getLastPathSegment()));
+            try (InputStream bruto = getContentResolver().openInputStream(u);
+                 java.io.BufferedInputStream in = new java.io.BufferedInputStream(bruto, 1 << 16)) {
+                in.mark(8);
+                byte[] cab = new byte[4];
+                int lidos = in.read(cab);
+                in.reset();
+                String nome = nomeDoc(u);
+                boolean elf = lidos == 4 && cab[0] == 0x7f && cab[1] == 'E' && cab[2] == 'L' && cab[3] == 'F';
+                String id = elf ? Drivers.instalarSo(this, in, nome) : Drivers.instalarZip(this, in, nome);
                 Drivers.escolherManual(this, id);
                 msg = Tr.t("Instalado e em uso no próximo jogo: ") + Drivers.rotulo(this, id);
             } catch (Exception e) {
@@ -298,7 +319,11 @@ public final class LauncherActivity extends Activity {
         // tela de drivers: {texto, ação, detalhe}
         private final List<String[]> itens = new ArrayList<>();
         private final List<RectF> linhas = new ArrayList<>();
-        private int escolhido, topo;
+        private int escolhido;
+        // rolagem da lista de drivers (arrasta com o dedo; o controle leva a rolagem até a linha escolhida)
+        private float rolagemD, maxRolagemD, rolagemD0, toqueYD0;
+        private boolean arrastandoD, seguirD = true;
+        private final RectF areaD = new RectF(), importarR = new RectF(), procurarR = new RectF();
         private String statusAuto = "", ativo = "", gpuLinha = "";
         private volatile boolean autoRodando;
 
@@ -342,7 +367,12 @@ public final class LauncherActivity extends Activity {
                     Toast.makeText(act, Tr.t("Drivers novos da pasta drivers instalados"), Toast.LENGTH_SHORT).show();
                 if (!artesLidas || (falta == null && !artesDaPasta)) lerArtes();
             }
-            if (Drivers.MODO_AUTO.equals(Drivers.modo(act))) rodarAuto(false); // como o checkOnOpen do DroidDeck
+            if (!Drivers.MODO_AUTO.equals(Drivers.modo(act))) {
+                String rev = Drivers.reverterSeDevido(act);
+                if (rev != null)
+                    Toast.makeText(act, rev + Tr.t(" não abriu o jogo em ") + Drivers.INICIOS_ANTES_DE_REVERTER + Tr.t(" tentativas: voltou o driver anterior"), Toast.LENGTH_LONG).show();
+            }
+            rodarAuto(false); // como o checkOnOpen do DroidDeck; fora do automático só atualiza a lista
             if (drivers) montarDrivers();
             invalidate();
         }
@@ -1354,14 +1384,15 @@ public final class LauncherActivity extends Activity {
                 if (!auto && inst != null && inst.equals(and)) ativo = "par:" + p.chave;
                 long mb = Math.max(1, p.arquivo().tamanho >> 20);
                 itens.add(new String[]{p.nome + "  " + p.versao(), "par:" + p.chave,
-                        (p.chave.equals(rec) ? Tr.t("Recomendado  ·  ") : "") + mb + " MB" + (inst != null ? Tr.t("  ·  instalado") : Tr.t("  ·  baixa ao escolher"))});
+                        (p.chave.equals(rec) ? Tr.t("Recomendado  ·  ") : DriverCatalog.ehNaoAdreno(p.chave) ? Tr.t("Experimental  ·  ") : "")
+                                + mb + " MB" + (inst != null ? Tr.t("  ·  instalado") : Tr.t("  ·  baixa ao escolher"))});
             }
             if (g.familia.adreno())
                 for (String id : Drivers.EMBUTIDOS)
                     itens.add(new String[]{Drivers.rotulo(act, id), "id:" + id, Tr.t("Turnip que vem no app, funciona sem internet")});
             for (String id : Drivers.importados(act))
                 if (!dePar.contains(id)) itens.add(new String[]{Drivers.rotulo(act, id), "id:" + id, Tr.t("Importado")});
-            itens.add(new String[]{Tr.t("Importar pacote .zip"), "#importar", Tr.t("Pacote .zip de driver (AdrenoTools); ou copie o .zip para a pasta drivers do jogo")});
+            itens.add(new String[]{Tr.t("Importar driver"), "#importar", Tr.t("Arquivo .zip ou .so (Turnip, PanVK, RADV...); ou copie para a pasta drivers do jogo")});
             itens.add(new String[]{Tr.t("Procurar atualizações"), "#procurar", q == null ? Tr.t("A lista de drivers ainda não foi baixada")
                     : Tr.t("Última consulta: ") + android.text.format.DateFormat.format("dd/MM HH:mm", q.quando)});
             if (!auto && !Drivers.SISTEMA.equals(and) && !Drivers.EMBUTIDOS.contains(and) && Drivers.instalado(act, and))
@@ -1369,6 +1400,7 @@ public final class LauncherActivity extends Activity {
             escolhido = 0;
             String alvoAcao = antes != null ? antes : ativo;
             for (int i = 0; i < itens.size(); i++) if (itens.get(i)[1].equals(alvoAcao)) escolhido = i;
+            seguirD = true;
         }
 
         private void rodarAuto(boolean forcar) {
@@ -1458,17 +1490,43 @@ public final class LauncherActivity extends Activity {
             c.drawText(Tr.t("Driver de vídeo"), gx, y + t.getTextSize() * 0.8f, t);
             Paint g = texto(14, false, TEXTO);
             c.drawText(gpuLinha, gx, y + 22 * dp + g.getTextSize() * 1.6f, g);
+            // os dois atalhos ficam sempre à vista no alto, à direita: importar um driver e atualizar a lista
+            {
+                Paint bt = texto(14, true, 0xFFFFFFFF);
+                float bh = 40 * dp, bx = w - margem(), by = y + 4 * dp;
+                String[] rot = {Tr.t("Importar driver"), Tr.t("Atualizar lista")};
+                RectF[] alvos = {importarR, procurarR};
+                for (int k = 0; k < 2; k++) {
+                    Paint tt = k == 0 ? texto(14, true, TINTA) : bt;
+                    float bw = tt.measureText(rot[k]) + 36 * dp;
+                    alvos[k].set(bx - bw, by, bx, by + bh);
+                    Paint f = new Paint(Paint.ANTI_ALIAS_FLAG);
+                    f.setColor(k == 0 ? CREME : 0x33FFFFFF);
+                    c.drawRoundRect(alvos[k], bh / 2, bh / 2, f);
+                    c.drawText(rot[k], alvos[k].left + 18 * dp, alvos[k].centerY() + tt.getTextSize() * 0.35f, tt);
+                    bx -= bw + 12 * dp;
+                }
+            }
             float y0 = y + 76 * dp, alt = 56 * dp, largura = Math.min(w - 2 * gx, 720 * dp);
-            int vis = Math.max(2, (int) ((h - y0 - 72 * dp) / alt));
-            if (escolhido < topo) topo = escolhido;
-            if (escolhido >= topo + vis) topo = escolhido - vis + 1;
-            topo = Math.max(0, Math.min(topo, Math.max(0, itens.size() - vis)));
+            float baixo = h - 72 * dp;
+            areaD.set(0, y0, w, baixo);
+            maxRolagemD = Math.max(0, itens.size() * alt - (baixo - y0));
+            if (seguirD && escolhido < itens.size()) {
+                float ly = escolhido * alt;
+                if (ly < rolagemD) rolagemD = ly;
+                if (ly + alt > rolagemD + (baixo - y0)) rolagemD = ly + alt - (baixo - y0);
+                seguirD = false;
+            }
+            rolagemD = Math.max(0, Math.min(rolagemD, maxRolagemD));
+            c.save();
+            c.clipRect(0, y0, w, baixo);
             linhas.clear();
             for (int i = 0; i < itens.size(); i++) {
-                if (i < topo || i >= topo + vis) { linhas.add(new RectF()); continue; }
-                float ly = y0 + (i - topo) * alt;
+                float ly = y0 + i * alt - rolagemD;
+                if (ly + alt < y0 || ly > baixo) { linhas.add(new RectF()); continue; }
                 RectF r = new RectF(gx - 12 * dp, ly, gx - 12 * dp + largura, ly + alt - 4 * dp);
-                linhas.add(r);
+                // linha cortada pela borda: só conta o toque na parte visível
+                linhas.add(new RectF(r.left, Math.max(r.top, y0), r.right, Math.min(r.bottom, baixo)));
                 boolean sel = i == escolhido;
                 if (sel) {
                     Paint f = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -1491,6 +1549,20 @@ public final class LauncherActivity extends Activity {
                     ch.setColor(CREME);
                     c.drawRoundRect(new RectF(ux, uy - 11 * dp, ux + uw, uy + 11 * dp), 11 * dp, 11 * dp, ch);
                     c.drawText(em, ux + 10 * dp, uy + u.getTextSize() * 0.35f, u);
+                }
+            }
+            c.restore();
+            if (maxRolagemD > 0) { // barrinha de rolagem e o aviso de que há mais linhas
+                Paint b = new Paint(Paint.ANTI_ALIAS_FLAG);
+                float trilho = baixo - y0, barra = Math.max(32 * dp, trilho * trilho / (trilho + maxRolagemD));
+                float bx = gx - 12 * dp + largura + 10 * dp, by = y0 + (trilho - barra) * rolagemD / maxRolagemD;
+                b.setColor(0x26FFFFFF);
+                c.drawRoundRect(new RectF(bx, y0, bx + 4 * dp, baixo), 2 * dp, 2 * dp, b);
+                b.setColor(0xCCFFFFFF);
+                c.drawRoundRect(new RectF(bx, by, bx + 4 * dp, by + barra), 2 * dp, 2 * dp, b);
+                if (rolagemD < maxRolagemD - 1) {
+                    Paint m = texto(12, false, 0xB3FFFFFF);
+                    c.drawText(Tr.t("Arraste para ver mais"), gx, baixo + 18 * dp, m);
                 }
             }
             if (autoRodando) {
@@ -2375,6 +2447,29 @@ public final class LauncherActivity extends Activity {
                 invalidate();
                 return true;
             }
+            if (drivers) {
+                switch (e.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN:
+                        toqueYD0 = e.getY();
+                        rolagemD0 = rolagemD;
+                        arrastandoD = false;
+                        return true;
+                    case MotionEvent.ACTION_MOVE:
+                        if (!arrastandoD && Math.abs(e.getY() - toqueYD0) > 10 * dp && areaD.contains(e.getX(), toqueYD0)) arrastandoD = true;
+                        if (arrastandoD) {
+                            rolagemD = Math.max(0, Math.min(maxRolagemD, rolagemD0 - (e.getY() - toqueYD0)));
+                            invalidate();
+                        }
+                        return true;
+                    case MotionEvent.ACTION_UP:
+                        if (arrastandoD) { arrastandoD = false; return true; }
+                        if (importarR.contains(e.getX(), e.getY())) { act.escolherZip(); return true; }
+                        if (procurarR.contains(e.getX(), e.getY())) { procurar(); invalidate(); return true; }
+                        break;
+                    default:
+                        return true;
+                }
+            }
             if (trofeus) {
                 switch (e.getActionMasked()) {
                     case MotionEvent.ACTION_DOWN:
@@ -2460,8 +2555,8 @@ public final class LauncherActivity extends Activity {
             if (drivers) {
                 int n = itens.size();
                 switch (k) {
-                    case KeyEvent.KEYCODE_DPAD_UP: escolhido = (escolhido + n - 1) % n; invalidate(); return true;
-                    case KeyEvent.KEYCODE_DPAD_DOWN: escolhido = (escolhido + 1) % n; invalidate(); return true;
+                    case KeyEvent.KEYCODE_DPAD_UP: escolhido = (escolhido + n - 1) % n; seguirD = true; invalidate(); return true;
+                    case KeyEvent.KEYCODE_DPAD_DOWN: escolhido = (escolhido + 1) % n; seguirD = true; invalidate(); return true;
                     case KeyEvent.KEYCODE_BUTTON_A: case KeyEvent.KEYCODE_DPAD_CENTER: case KeyEvent.KEYCODE_ENTER:
                         acionarDriver(); return true;
                     case KeyEvent.KEYCODE_BUTTON_B: case KeyEvent.KEYCODE_ESCAPE: return voltar();
