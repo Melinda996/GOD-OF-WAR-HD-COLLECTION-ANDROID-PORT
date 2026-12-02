@@ -632,6 +632,9 @@ int64_t video_bink_frame() {
     }).detach();
     return -1;
 }
+// Um vídeo Bink (.bk2 / cena FMV) está aberto: usado para não ampliar a imagem durante as cutscenes,
+// mantendo a proporção nativa (com barras pretas se a tela não for 16:9) e nunca esticando o vídeo.
+bool video_aberto() { return g_video_open.load() > 0; }
 
 void video_skip_request() {
     g_skip_gen++;

@@ -705,28 +705,9 @@ void game_options_tick() {
         if (const char *e = getenv("VITART_ASPECT")) a = (float)std::atof(e); // teste
         float w = a / (720.f / 408.f);
         if (std::fabs(a - 16.f / 9.f) < 0.03f) w = 1.f;
-        // menus (título, pausa, Power Up; o do GoW1 parte o texto e deixa a borda sem fundo) ficam em 16:9 com bordas
-        // pretas: largo só jogando. O estado tem de ficar 0,4 s parado antes de trocar (cada troca refaz os alvos, e um
-        // piscar do estado no meio da luta não pode encolher a imagem)
-        {
-            using clk = std::chrono::steady_clock;
-            static bool largo = false;
-            static clk::time_point desde = clk::now();
-            const uint32_t estado = rd32(game_id() == 1 ? 0x812c2e04u : 0x812ec498u);
-            const bool jogando = estado == (game_id() == 1 ? 0xbu : 0xcu);
-            // Para voltar a largo basta 0,4 s jogando; para ir ao 16:9 o estado tem de ficar 1,5 s fora do "jogando".
-            // Na luta (agarrões, golpes finais) o estado sai do "jogando" por instantes: com 0,4 s a imagem trocava
-            // de largura no meio da briga, e cada troca refaz os alvos -- quadros sem HUD, ampliados e com uma
-            // faixa preta em cima (relatado num Galaxy A37, Xclipse 530). Os menus ficam abertos bem mais que isso.
-            const auto espera = jogando ? std::chrono::milliseconds(400) : std::chrono::milliseconds(1500);
-            if (jogando == largo) desde = clk::now();
-            else if (clk::now() - desde > espera) {
-                largo = jogando, desde = clk::now();
-                static int avisos = 0;
-                if (avisos++ < 40) logf("vitart: imagem %s (estado do jogo 0x%x)", largo ? "larga" : "em 16:9 (menu)", estado);
-            }
-            if (!largo) w = 1.f;
-        }
+        // Gameplay, menu (título/pausa/Power Up) e cutscene FMV usam a mesma proporção da tela:
+        // se o gameplay está em 20:9, menu e FMV também ficam em 20:9. Não força 16:9 nos
+        // menus nem usa histerese que fazia a imagem piscar ("kedip") ao mudar de estado.
         gvk::set_aspect_widen(w);
     }
     if (const uint32_t v = g_req_fps.exchange(0); v >= 1 && v <= 3 && v != g_opt.fps) {

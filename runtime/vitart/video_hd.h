@@ -13,4 +13,6 @@ bool video_hd_frame(int64_t bink_frame, const uint8_t *&rgba, uint32_t &w, uint3
 bool video_hd_active();
 // Quadro atual do Bink do jogo (hle_io.cpp); -1 enquanto desconhecido.
 int64_t video_bink_frame();
+// Um vídeo Bink (.bk2 / cena FMV) está aberto (true enquanto a cutscene está tocando).
+bool video_aberto();
 } // namespace vt
